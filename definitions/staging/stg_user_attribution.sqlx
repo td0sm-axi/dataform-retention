@@ -1,0 +1,28 @@
+config {
+  type: "table",
+  schema: "retention_model",
+  description: "Per-user attribution + geography dimension (one row per user_id). Source: user_attribution_model.mart_attribution__user (probe 09). Carries ONLY the descriptive cohort fields agreed for the model (region, device, client_type, acquisition source/medium/campaign); raw identifiers (user_pseudo_id, partner_token, affid, promocode) and pipeline columns are excluded (decision 2026-06-09, PII line). Latest reporting_date wins per user.",
+  bigquery: { clusterBy: ["user_id"] },
+  assertions: {
+    uniqueKey: ["user_id"],
+    nonNull: ["user_id"]
+  },
+  tags: ["stg", "cohort"]
+}
+
+SELECT
+  user_id,
+  reporting_date,
+  geo_country,
+  country_code,
+  device_category,
+  device_os,
+  client_type,
+  attributed_source,
+  attributed_medium,
+  attributed_campaign,
+  registration_timestamp
+FROM ${ref("mart_attribution__user")}
+WHERE user_id IS NOT NULL
+-- one row per user already (probe 09); defensively keep the most recent attribution snapshot
+QUALIFY ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY reporting_date DESC) = 1

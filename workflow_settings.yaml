@@ -1,0 +1,20 @@
+# Dataform project settings — Retention data model (stg -> int -> mart/agent)
+# Blueprint: docs/blueprint/01-overview.md ; agent-mart spec: docs/blueprint/02-agent-and-marts.md
+# Conventions & cost rules: CLAUDE.md
+dataformCoreVersion: "3.0.59"
+
+defaultProject: owox-bi-439508
+defaultLocation: EU                 # all source datasets live in EU (CRM_Data, payv2, braze_currents_data)
+defaultDataset: retention_model     # stg_* + int_* + dim_* land here
+defaultAssertionDataset: retention_model_assertions
+
+# Tunable build parameters. Override at run time with:  dataform run --vars=startDate=2026-05-26,...
+# (the validation run uses a short window; a full backfill sets startDate to the source floors below).
+vars:
+  # Inclusive lower bound for incremental / backfill reads, ISO date.
+  startDate: "2025-07-08"
+  # Date-shard suffix floors (YYYYMMDD) — the earliest shard each family has.
+  brazeStartSuffix: "20251113"      # braze_currents_data.* earliest shard (probe 01)
+  tradingStartSuffix: "20250708"    # CRM_Data.active_users_v2_* earliest shard (probe 02)
+  # Locked lifecycle thresholds (blueprint B4). churnDays is tunable (probe 06).
+  churnDays: "90"

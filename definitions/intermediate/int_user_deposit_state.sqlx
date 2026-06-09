@@ -1,0 +1,22 @@
+config {
+  type: "table",
+  schema: "retention_model",
+  description: "Conformed per-user deposit state (one row per user_id). first/last deposit, deposit count, lifetime USD value (USD deposits only — multi-currency, no FX source), and is_funded = a deposit within the last 30 days (blueprint B4: the at_risk_funded input). Current-state snapshot relative to CURRENT_DATE; the historical per-day funded check lives in mart_lifecycle_daily.",
+  bigquery: { clusterBy: ["user_id"] },
+  assertions: {
+    uniqueKey: ["user_id"],
+    nonNull: ["user_id", "first_deposit_date", "last_deposit_date"]
+  },
+  tags: ["int", "deposits"]
+}
+
+SELECT
+  user_id,
+  MIN(deposit_date) AS first_deposit_date,
+  MAX(deposit_date) AS last_deposit_date,
+  COUNT(*) AS lifetime_deposit_count,
+  SUM(amount_usd) AS lifetime_deposit_amount_usd,
+  -- funded = at least one deposit within the last FUNDED_WINDOW_DAYS days (blueprint B4)
+  MAX(deposit_date) >= DATE_SUB(CURRENT_DATE(), INTERVAL ${lifecycle.FUNDED_WINDOW_DAYS} DAY) AS is_funded
+FROM ${ref("stg_deposits")}
+GROUP BY user_id

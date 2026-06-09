@@ -1,0 +1,41 @@
+config {
+  type: "incremental",
+  schema: "retention_model",
+  description: "Canvas step-progression events, one row per step event. Source: braze_currents_data.canvas_step_progression_* (probe 08) — the HEAVIEST family (~13 GB), so _TABLE_SUFFIX is always pinned and the model is incremental. The journey is a graph: canvas_step_id -> next_step_id, anchored by is_canvas_entry and the instance key canvas_entry_id; exit_reason marks where a user leaves.",
+  bigquery: {
+    partitionBy: "event_date",
+    clusterBy: ["canvas_id", "canvas_entry_id"]
+  },
+  assertions: {
+    nonNull: ["external_user_id", "canvas_id", "canvas_entry_id", "event_ts"]
+  },
+  tags: ["stg", "braze", "canvas"]
+}
+
+js {
+  const suffixBound = incremental()
+    ? "FORMAT_DATE('%Y%m%d', DATE_SUB(CURRENT_DATE(), INTERVAL 10 DAY))"
+    : `'${dataform.projectConfig.vars.brazeStartSuffix}'`;
+}
+
+SELECT
+  id AS step_event_id,
+  external_user_id,
+  canvas_id,
+  canvas_name,
+  canvas_variation_id,
+  canvas_entry_id,
+  canvas_step_id,
+  canvas_step_name,
+  next_step_id,
+  progression_type,
+  is_canvas_entry,
+  exit_reason,
+  TIMESTAMP_SECONDS(time) AS event_ts,
+  DATE(TIMESTAMP_SECONDS(time)) AS event_date
+FROM ${src.wildcard("braze_currents_data", "canvas_step_progression")}
+WHERE _TABLE_SUFFIX >= ${suffixBound}
+  AND DATE(TIMESTAMP_SECONDS(time)) >= DATE('${dataform.projectConfig.vars.startDate}')
+  AND external_user_id IS NOT NULL
+  AND canvas_id IS NOT NULL
+  ${when(incremental(), `AND DATE(TIMESTAMP_SECONDS(time)) > (SELECT MAX(event_date) FROM ${self()})`)}

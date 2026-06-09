@@ -1,0 +1,65 @@
+config {
+  type: "table",
+  schema: "retention_model",
+  description: "Conformed message delivery + funnel, one row per external_user_id x message_id x channel. Collapses the long Braze event stream into per-recipient funnel flags and first-event timestamps. Locked definitions (blueprint B4): 'read' = human email open (excludes machine_open / Apple MPP) OR click; for push, open is the read; for in_app, an impression is treated as delivered+opened. Apple-MPP machine opens are kept as a diagnostic only, never 'read'.",
+  bigquery: {
+    partitionBy: "sent_date",
+    clusterBy: ["message_id", "channel"]
+  },
+  assertions: {
+    uniqueKey: ["external_user_id", "message_id", "channel"],
+    nonNull: ["external_user_id", "message_id", "channel"]
+  },
+  tags: ["int", "braze"]
+}
+
+WITH ev AS (
+  SELECT
+    external_user_id,
+    message_id,
+    message_type,
+    channel,
+    message_name,
+    canvas_id,
+    event_ts,
+    (event_type IN ('send', 'impression')) AS f_sent,
+    -- delivered: email has an explicit delivery event; push has none (send is the proxy); in_app impression = delivered
+    (event_type = 'delivery'
+       OR (channel = 'push'   AND event_type = 'send')
+       OR (channel = 'in_app' AND event_type = 'impression')) AS f_delivered,
+    -- human open: email open excluding machine_open, OR push open, OR in_app impression
+    ((channel = 'email'  AND event_type = 'open' AND NOT COALESCE(is_machine_open, FALSE))
+       OR (channel = 'push'   AND event_type = 'open')
+       OR (channel = 'in_app' AND event_type = 'impression')) AS f_open_human,
+    (channel = 'email' AND event_type = 'open' AND COALESCE(is_machine_open, FALSE)) AS f_open_machine,
+    (event_type = 'click') AS f_click,
+    (event_type = 'unsubscribe') AS f_unsub,
+    (event_type = 'bounce') AS f_bounce
+  FROM ${ref("stg_braze_events")}
+),
+
+flagged AS (
+  SELECT *, (f_open_human OR f_click) AS f_read FROM ev
+)
+
+SELECT
+  external_user_id,
+  message_id,
+  ANY_VALUE(message_type) AS message_type,
+  channel,
+  ANY_VALUE(message_name) AS message_name,
+  ANY_VALUE(canvas_id) AS canvas_id,
+  MIN(IF(f_sent, event_ts, NULL)) AS sent_ts,
+  DATE(MIN(IF(f_sent, event_ts, NULL))) AS sent_date,
+  LOGICAL_OR(f_sent) AS was_sent,
+  LOGICAL_OR(f_delivered) AS was_delivered,
+  LOGICAL_OR(f_open_human) AS opened_human,
+  LOGICAL_OR(f_open_machine) AS opened_machine,
+  LOGICAL_OR(f_click) AS clicked,
+  LOGICAL_OR(f_read) AS was_read,
+  LOGICAL_OR(f_unsub) AS unsubscribed,
+  LOGICAL_OR(f_bounce) AS bounced,
+  MIN(IF(f_read, event_ts, NULL)) AS first_read_ts,
+  DATE(MIN(IF(f_read, event_ts, NULL))) AS first_read_date
+FROM flagged
+GROUP BY external_user_id, message_id, channel

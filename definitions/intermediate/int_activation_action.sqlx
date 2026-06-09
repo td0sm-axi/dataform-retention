@@ -1,0 +1,41 @@
+config {
+  type: "table",
+  schema: "retention_model",
+  description: "User activation actions in long format (one row per user_id x action_date x action_type), for D0-D1 attribution against message reads. action_type = 'trade' (a day the user traded, from active_users_v2) or 'deposit' (daily-aggregated deposits with USD value). Deposit value is USD-only (multi-currency, no FX); deposit_cnt counts all currencies.",
+  bigquery: {
+    partitionBy: "action_date",
+    clusterBy: ["user_id", "action_type"]
+  },
+  assertions: {
+    uniqueKey: ["user_id", "action_date", "action_type"],
+    nonNull: ["user_id", "action_date", "action_type"]
+  },
+  tags: ["int", "activation"]
+}
+
+-- trade-day actions
+SELECT
+  user_id,
+  trade_date AS action_date,
+  'trade' AS action_type,
+  CAST(NULL AS FLOAT64) AS deposit_amount_usd,
+  0 AS deposit_cnt,
+  0 AS deposit_usd_cnt
+FROM (
+  SELECT DISTINCT user_id, last_traded_date AS trade_date
+  FROM ${ref("stg_active_users")}
+  WHERE last_traded_date IS NOT NULL
+)
+
+UNION ALL
+
+-- deposit actions, aggregated to user x day
+SELECT
+  user_id,
+  deposit_date AS action_date,
+  'deposit' AS action_type,
+  SUM(amount_usd) AS deposit_amount_usd,
+  COUNT(*) AS deposit_cnt,
+  COUNTIF(currency_code = 'USD') AS deposit_usd_cnt
+FROM ${ref("stg_deposits")}
+GROUP BY user_id, deposit_date

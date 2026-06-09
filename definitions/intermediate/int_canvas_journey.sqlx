@@ -1,0 +1,56 @@
+config {
+  type: "table",
+  schema: "retention_model",
+  description: "Reconstructed canvas journey at one row per canvas_id x external_user_id x canvas_step_id (a step a user reached in a canvas). Source: stg_canvas_steps (probe 08), labelled with the design-time dictionary (stg_braze_canvas_dictionary, probe 13) and tagged with the canvas_entry holdout flag. NOTE (validated in build, 2026-06-09): canvas_entry_id is NOT a per-user traversal key (one id is shared by up to ~93K users), contradicting the probe-08 assumption — so the journey is keyed per USER (re-entries by the same user into a canvas are collapsed into one traversal). Carries steps-passed per user, step sequence, and where/why the user exited.",
+  bigquery: {
+    partitionBy: "journey_date",
+    clusterBy: ["canvas_id", "canvas_step_id"]
+  },
+  assertions: {
+    uniqueKey: ["canvas_id", "external_user_id", "canvas_step_id"],
+    nonNull: ["canvas_id", "canvas_step_id", "external_user_id"]
+  },
+  tags: ["int", "braze", "canvas"]
+}
+
+WITH steps AS (
+  SELECT
+    canvas_id,
+    ANY_VALUE(canvas_name) AS canvas_name,
+    external_user_id,
+    canvas_step_id,
+    ANY_VALUE(canvas_step_name) AS runtime_step_name,
+    MIN(event_ts) AS first_step_ts,
+    LOGICAL_OR(exit_reason IS NOT NULL AND exit_reason != '') AS exited_here,
+    MAX(IF(exit_reason != '', exit_reason, NULL)) AS exit_reason
+  FROM ${ref("stg_canvas_steps")}
+  GROUP BY canvas_id, external_user_id, canvas_step_id
+),
+
+entry_ctrl AS (
+  -- one canvas_entry row per user entry; collapse to per (canvas, user)
+  SELECT canvas_id, external_user_id, LOGICAL_OR(in_control_group) AS in_control_group
+  FROM ${ref("stg_canvas_entry")}
+  GROUP BY canvas_id, external_user_id
+)
+
+SELECT
+  s.canvas_id,
+  s.canvas_name,
+  s.external_user_id,
+  s.canvas_step_id,
+  s.runtime_step_name,
+  d.design_step_name,
+  d.step_type,
+  d.channels AS step_channels,
+  s.first_step_ts,
+  DATE(s.first_step_ts) AS journey_date,
+  ROW_NUMBER() OVER (PARTITION BY s.canvas_id, s.external_user_id ORDER BY s.first_step_ts) AS step_seq,
+  COUNT(*) OVER (PARTITION BY s.canvas_id, s.external_user_id) AS steps_passed_by_user,
+  s.exited_here,
+  s.exit_reason,
+  ec.in_control_group
+FROM steps s
+LEFT JOIN entry_ctrl ec ON ec.canvas_id = s.canvas_id AND ec.external_user_id = s.external_user_id
+LEFT JOIN ${ref("stg_braze_canvas_dictionary")} d
+  ON d.canvas_id = s.canvas_id AND d.canvas_step_id = s.canvas_step_id

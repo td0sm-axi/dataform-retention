@@ -1,0 +1,73 @@
+config {
+  type: "incremental",
+  schema: "retention_model",
+  description: "Long-format Braze Currents messaging events (email/push/in-app) unioned into one stream, one row per event. Source: braze_currents_data.* (probes 01,07). Casts `time` (unix seconds) to TIMESTAMP, normalises Apple-MPP machine_open to a BOOL, and derives the locked message rollup key message_id = COALESCE(campaign_id, canvas_id). No business logic (the funnel/'read' interpretation happens in int_message_delivery). Shards always pinned (_TABLE_SUFFIX).",
+  bigquery: {
+    partitionBy: "event_date",
+    clusterBy: ["message_id", "channel", "event_type"]
+  },
+  assertions: {
+    nonNull: ["external_user_id", "message_id", "event_ts", "event_date", "channel", "event_type"]
+  },
+  tags: ["stg", "braze"]
+}
+
+js {
+  // Recent shards only on incremental runs; full family floor on a full refresh. Keeps cost bounded.
+  const suffixBound = incremental()
+    ? "FORMAT_DATE('%Y%m%d', DATE_SUB(CURRENT_DATE(), INTERVAL 10 DAY))"
+    : `'${dataform.projectConfig.vars.brazeStartSuffix}'`;
+  const startDate = `DATE('${dataform.projectConfig.vars.startDate}')`;
+
+  // Build one UNION arm. `extra` injects channel-specific columns (machine_open / bot-click).
+  function arm(family, channel, eventType, extra) {
+    const machine = extra && extra.machine ? extra.machine : "CAST(NULL AS BOOL)";
+    const bot     = extra && extra.bot     ? extra.bot     : "CAST(NULL AS BOOL)";
+    return `
+SELECT
+  id AS braze_event_id,
+  '${channel}' AS channel,
+  '${eventType}' AS event_type,
+  external_user_id,
+  TIMESTAMP_SECONDS(time) AS event_ts,
+  DATE(TIMESTAMP_SECONDS(time)) AS event_date,
+  campaign_id,
+  canvas_id,
+  COALESCE(campaign_id, canvas_id) AS message_id,
+  IF(campaign_id IS NOT NULL, 'campaign', 'canvas') AS message_type,
+  campaign_name,
+  canvas_name,
+  COALESCE(campaign_name, canvas_name) AS message_name,
+  canvas_step_id,
+  canvas_step_name,
+  canvas_variation_id,
+  send_id,
+  ${machine} AS is_machine_open,
+  ${bot} AS is_suspected_bot_click
+FROM ${src.wildcard("braze_currents_data", family)}
+WHERE _TABLE_SUFFIX >= ${suffixBound}
+  AND DATE(TIMESTAMP_SECONDS(time)) >= ${startDate}
+  AND external_user_id IS NOT NULL
+  AND COALESCE(campaign_id, canvas_id) IS NOT NULL`;
+  }
+
+  const arms = [
+    arm("email_send",                "email",  "send"),
+    arm("email_delivery",            "email",  "delivery"),
+    arm("email_open",                "email",  "open",   { machine: "(LOWER(machine_open) = 'true')" }),
+    arm("email_click",               "email",  "click",  { bot: "is_suspected_bot_click" }),
+    arm("email_bounce",              "email",  "bounce"),
+    arm("email_unsubscribe",         "email",  "unsubscribe"),
+    arm("push_notification_send",    "push",   "send"),
+    arm("push_notification_open",    "push",   "open"),
+    arm("push_notification_bounce",  "push",   "bounce"),
+    arm("in_app_message_impression", "in_app", "impression"),
+    arm("in_app_message_click",      "in_app", "click"),
+  ];
+}
+
+WITH unioned AS (
+  ${arms.join("\nUNION ALL\n")}
+)
+SELECT * FROM unioned
+${when(incremental(), `WHERE event_date > (SELECT MAX(event_date) FROM ${self()})`)}

@@ -1,0 +1,50 @@
+config {
+  type: "assertion",
+  schema: "retention_model_assertions",
+  description: "Accepted enum / range checks on the agent marts: channel, period_grain, arm, lifecycle_status enums and non-negative counts. Fails (returns rows) on any violation. Grain-uniqueness and not-null-key checks are enforced inline on each model.",
+  dependencies: [
+    "agent_message_performance",
+    "agent_lifecycle_distribution",
+    "agent_lifecycle_movement",
+    "agent_canvas_incrementality"
+  ],
+  tags: ["assertion", "agent"]
+}
+
+-- channel enum
+SELECT 'bad_channel' AS issue, channel AS bad_value
+FROM ${ref("agent_message_performance")}
+WHERE channel NOT IN ('email', 'push', 'in_app')
+
+UNION ALL
+-- period_grain enum (message performance)
+SELECT 'bad_period_grain_mp', period_grain
+FROM ${ref("agent_message_performance")}
+WHERE period_grain NOT IN ('month', 'week')
+
+UNION ALL
+-- period_grain enum (lifecycle movement)
+SELECT 'bad_period_grain_mv', period_grain
+FROM ${ref("agent_lifecycle_movement")}
+WHERE period_grain NOT IN ('month', 'week')
+
+UNION ALL
+-- arm enum
+SELECT 'bad_arm', arm
+FROM ${ref("agent_canvas_incrementality")}
+WHERE arm NOT IN ('control', 'treatment')
+
+UNION ALL
+-- lifecycle_status enum
+SELECT 'bad_lifecycle_status', lifecycle_status
+FROM ${ref("agent_lifecycle_distribution")}
+WHERE lifecycle_status NOT IN (
+  'NTC', 'Active', 'Dormant_7', 'Dormant_14', 'Dormant_30', 'Churned',
+  'Reactivated_Dormant7', 'Reactivated_Dormant14', 'Reactivated_Dormant30', 'Reactivated_Dormant90'
+)
+
+UNION ALL
+-- non-negative reach/read counts
+SELECT 'negative_count', CAST(read_cnt AS STRING)
+FROM ${ref("agent_message_performance")}
+WHERE users_sent_cnt < 0 OR users_delivered_cnt < 0 OR read_cnt < 0 OR traded_d0d1_cnt < 0

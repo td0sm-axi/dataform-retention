@@ -1,0 +1,29 @@
+config {
+  type: "incremental",
+  schema: "retention_agent",
+  description: "AGENT MART. Lifecycle distribution pre-aggregated to status counts per cohort per day (no row-level user data exposed). Grain: snapshot_date x lifecycle_status x cohort. This is a STOCK (point-in-time count): filter to a snapshot_date; NEVER sum user_cnt across snapshot_dates. Cohort here = first-trade month x region x client_type (the core cohort; the high-cardinality acquisition/device dims live on agent_message_performance). No raw PII.",
+  bigquery: {
+    partitionBy: "snapshot_date",
+    clusterBy: ["lifecycle_status", "cohort_region"]
+  },
+  assertions: {
+    uniqueKey: ["snapshot_date", "lifecycle_status", "cohort_first_trade_month", "cohort_region", "cohort_client_type"],
+    nonNull: ["snapshot_date", "lifecycle_status"]
+  },
+  tags: ["mart", "agent", "lifecycle"]
+}
+
+SELECT
+  l.snapshot_date,
+  l.lifecycle_status,
+  c.cohort_first_trade_month,
+  COALESCE(c.cohort_region, 'Unknown')      AS cohort_region,
+  COALESCE(c.cohort_client_type, 'Unknown') AS cohort_client_type,
+  COUNT(*) AS user_cnt,
+  COUNTIF(l.at_risk_funded) AS at_risk_funded_cnt
+FROM ${ref("int_lifecycle_daily")} l
+JOIN ${ref("dim_user_cohort")} c ON c.user_id = l.user_id
+${when(incremental(), `WHERE l.snapshot_date > (SELECT MAX(snapshot_date) FROM ${self()})`)}
+GROUP BY
+  l.snapshot_date, l.lifecycle_status,
+  c.cohort_first_trade_month, cohort_region, cohort_client_type

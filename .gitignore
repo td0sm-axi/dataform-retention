@@ -1,0 +1,13 @@
+# Secrets / credentials — never commit
+.env
+.env.*
+*.env
+!.env.example
+
+# Local tooling
+.claude/settings.local.json
+
+# Dataform credentials & local CLI
+.df-credentials.json
+node_modules/
+scripts/out/

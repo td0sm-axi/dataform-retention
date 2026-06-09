@@ -1,0 +1,33 @@
+config {
+  type: "table",
+  schema: "retention_model",
+  description: "User cohort dimension (one row per user_id): first-trade month x region x acquisition (blueprint B4), plus the descriptive attribution attributes carried as-is (decision 2026-06-09). Sourced from int_user_trade_state (first-trade month) + stg_user_attribution (geo/device/acquisition). Universe = traders UNION attributed users; missing attribution -> 'Unknown'. ~50% attribution coverage today (probe 11). No raw identifiers / PII.",
+  bigquery: { clusterBy: ["cohort_first_trade_month", "cohort_region"] },
+  assertions: {
+    uniqueKey: ["user_id"],
+    nonNull: ["user_id"]
+  },
+  tags: ["int", "cohort", "dim"]
+}
+
+WITH universe AS (
+  SELECT user_id FROM ${ref("int_user_trade_state")}
+  UNION DISTINCT
+  SELECT user_id FROM ${ref("stg_user_attribution")}
+)
+
+SELECT
+  u.user_id,
+  ts.first_trade_month                              AS cohort_first_trade_month,  -- NULL for never-traded prospects
+  COALESCE(a.geo_country, 'Unknown')                AS cohort_region,
+  COALESCE(a.country_code, 'Unknown')               AS cohort_country_code,
+  COALESCE(a.device_category, 'Unknown')            AS cohort_device_category,
+  COALESCE(a.device_os, 'Unknown')                  AS cohort_device_os,
+  COALESCE(a.client_type, ts.client_type, 'Unknown') AS cohort_client_type,
+  COALESCE(a.attributed_source, 'Unknown')          AS cohort_acq_source,
+  COALESCE(a.attributed_medium, 'Unknown')          AS cohort_acq_medium,
+  COALESCE(a.attributed_campaign, 'Unknown')        AS cohort_acq_campaign,
+  (a.user_id IS NOT NULL)                           AS has_attribution
+FROM universe u
+LEFT JOIN ${ref("int_user_trade_state")} ts ON ts.user_id = u.user_id
+LEFT JOIN ${ref("stg_user_attribution")} a   ON a.user_id  = u.user_id

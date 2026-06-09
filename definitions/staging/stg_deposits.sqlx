@@ -1,0 +1,30 @@
+config {
+  type: "incremental",
+  schema: "retention_model",
+  description: "Cleaned successful-deposit events, one row per deposit. Source: payv2.deposit_succeeded (probe 04). Filtered on `timestamp` (full history, 0 nulls) NOT _PARTITIONTIME (which only starts 2026-02-01 and silently drops history). Amount kept in native currency; USD value handled downstream (multi-currency, no FX source).",
+  bigquery: {
+    partitionBy: "deposit_date",
+    clusterBy: ["user_id"]
+  },
+  assertions: {
+    nonNull: ["user_id", "deposit_ts", "deposit_date"]
+  },
+  tags: ["stg", "deposits"]
+}
+
+SELECT
+  id AS deposit_id,
+  user_id,
+  trading_account_id,
+  timestamp AS deposit_ts,
+  DATE(timestamp) AS deposit_date,
+  trading_account_amount AS amount_native,
+  trading_account_currency_code AS currency_code,
+  -- true-USD value only where the account currency is USD (no FX table available; decision 2026-06-09)
+  IF(trading_account_currency_code = 'USD', trading_account_amount, NULL) AS amount_usd,
+  is_customer_first_successful_deposit AS is_first_deposit
+FROM ${ref("deposit_succeeded")}
+WHERE timestamp IS NOT NULL
+  AND DATE(timestamp) >= DATE('${dataform.projectConfig.vars.startDate}')
+  AND user_id IS NOT NULL
+  ${when(incremental(), `AND DATE(timestamp) > (SELECT MAX(deposit_date) FROM ${self()})`)}

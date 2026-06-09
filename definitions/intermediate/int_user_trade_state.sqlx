@@ -1,0 +1,79 @@
+config {
+  type: "table",
+  schema: "retention_model",
+  description: "Conformed per-user trade state (one row per user_id). Windows trade history ONCE: first/last trade (reconciled with the NTC first-trade signal), lifetime distinct trade days, and the inter-trade-gap-driven reactivation history (last reactivation date + depth, lifetime count). Replaces the 6x repeated full scans in the legacy lifecycle SQL (refactor 01). Only users with a trade or NTC signal appear.",
+  bigquery: { clusterBy: ["user_id"] },
+  assertions: {
+    uniqueKey: ["user_id"],
+    nonNull: ["user_id", "first_trade_date"]
+  },
+  tags: ["int", "trading"]
+}
+
+WITH trade_days AS (
+  -- distinct days a user traded (last_traded_date advances to each new trade day in the snapshot)
+  SELECT user_id, last_traded_date AS trade_date
+  FROM ${ref("stg_active_users")}
+  WHERE last_traded_date IS NOT NULL
+  GROUP BY user_id, last_traded_date
+),
+
+gaps AS (
+  SELECT
+    user_id,
+    trade_date,
+    DATE_DIFF(trade_date, LAG(trade_date) OVER (PARTITION BY user_id ORDER BY trade_date), DAY) AS gap_days
+  FROM trade_days
+),
+
+trade_agg AS (
+  SELECT
+    user_id,
+    MIN(trade_date) AS actual_first_trade_date,
+    MAX(trade_date) AS last_trade_date,
+    COUNT(*) AS lifetime_trade_days
+  FROM trade_days
+  GROUP BY user_id
+),
+
+react_agg AS (
+  SELECT user_id, COUNTIF(gap_days >= ${lifecycle.REACTIVATION_GAP_MIN}) AS lifetime_reactivation_count
+  FROM gaps
+  GROUP BY user_id
+),
+
+react_last AS (
+  SELECT
+    user_id,
+    trade_date AS last_reactivation_date,
+    gap_days AS last_reactivation_gap_days,
+    ${lifecycle.depthFromGap("gap_days")} AS last_reactivation_depth
+  FROM gaps
+  WHERE gap_days >= ${lifecycle.REACTIVATION_GAP_MIN}
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY trade_date DESC) = 1
+),
+
+ntc AS (
+  SELECT user_id, ntc_event_date, client_type, ntc_platform FROM ${ref("stg_ntc")}
+)
+
+SELECT
+  COALESCE(t.user_id, n.user_id) AS user_id,
+  -- reconciled first trade = earliest of (first observed trade day, NTC first-trade event)
+  NULLIF(LEAST(COALESCE(t.actual_first_trade_date, DATE '2999-12-31'),
+               COALESCE(n.ntc_event_date,         DATE '2999-12-31')), DATE '2999-12-31') AS first_trade_date,
+  DATE_TRUNC(
+    NULLIF(LEAST(COALESCE(t.actual_first_trade_date, DATE '2999-12-31'),
+                 COALESCE(n.ntc_event_date,         DATE '2999-12-31')), DATE '2999-12-31'), MONTH
+  ) AS first_trade_month,
+  t.last_trade_date,
+  COALESCE(t.lifetime_trade_days, 0) AS lifetime_trade_days,
+  COALESCE(n.client_type, 'Unknown') AS client_type,
+  n.ntc_platform AS first_traded_platform,
+  rl.last_reactivation_date,
+  rl.last_reactivation_depth,
+  COALESCE(ra.lifetime_reactivation_count, 0) AS lifetime_reactivation_count
+FROM trade_agg t
+FULL OUTER JOIN ntc n USING (user_id)
+LEFT JOIN react_agg ra ON ra.user_id = COALESCE(t.user_id, n.user_id)
+LEFT JOIN react_last rl ON rl.user_id = COALESCE(t.user_id, n.user_id)

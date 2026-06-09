@@ -1,0 +1,262 @@
+# Retention metric catalog — the single source of KPI truth for the retention insight agent.
+# CHECKED-IN + canonical (decision 2026-06-09). The build mirrors these into BigQuery table/column
+# descriptions and a CI assertion (scripts/check_catalog_drift.mjs + definitions/assertions/
+# assert_catalog_mart_parity.sqlx) keeps catalog <-> mart in sync.
+#
+# RULES FOR THE AGENT:
+#  * A metric MUST exist here before it is queried. If it is not here, refuse: "That metric isn't
+#    defined in our catalog." Never invent a formula.
+#  * Counts are stored in the marts; RATES are computed here AFTER filtering (never sum a rate).
+#  * Quote the definition + the time window + the cohort with every answer.
+#
+# The locked definitions below are copied VERBATIM from blueprint/01-overview.md §B4 and are NOT
+# redefinable here.
+
+locked_definitions:
+  cohort_key: "user_id (customer). Cohort = first-trade month x region x acquisition (region + acquisition from user_attribution_model.mart_attribution__user)."
+  read: "'Read' = human open (exclude machine_open / Apple MPP) OR click. Machine opens are kept only as a diagnostic, never counted as read."
+  activation_window: "D0-D1 = the day of the action signal (the message read) or the next day, because trade/deposit data is daily."
+  message_rollup: "message_id = COALESCE(campaign_id, canvas_id); message_type = 'campaign' if campaign_id present else 'canvas'."
+  lifecycle_thresholds: "NTC <= 7d of first trade; Active last trade <= 7d; Dormant_7 = 8-14d; Dormant_14 = 15-30d; Dormant_30 = 31-90d; Churned >= 90d (tunable, default 90); Reactivated = traded again after dormant/churned (carry depth)."
+  at_risk_funded: "at_risk_funded = Churned AND a successful deposit within the last 30 days."
+  churn_rate: "churned_in_period / active_at_start_of_period; default period = month."
+  reactivation_rate: "reactivated_in_period / dormant_or_churned_at_start_of_period; default period = month."
+  parity: "None — clean rebuild. The new model is the source of truth; it is NOT reconciled to legacy retention_analytics output."
+  value_currency_caveat: "Deposit value (deposit_amount_*_usd) covers USD-currency deposits ONLY (deposits are multi-currency and no FX source is in scope). deposited_d0d1_cnt counts deposits in ALL currencies; deposited_usd_cnt counts the USD ones. (Build decision 2026-06-09.)"
+
+metrics:
+  # --- Dimension 1: funnel conversion (trade & deposit, D0-D1) ---
+  - name: trade_rate_d0d1
+    definition: "Share of users who READ a message and then traded within D0-D1 (read day or next day)."
+    formula: "traded_d0d1_cnt / read_cnt"
+    grain: "message_id x period x channel x cohort"
+    filters: [period_grain, period_start, channel, message_id, cohort_region, cohort_client_type]
+    unit: rate
+    source_mart: agent_message_performance
+    example_question: "What was the D0-D1 trade rate for push in May 2026?"
+    example_sql: >
+      SELECT SAFE_DIVIDE(SUM(traded_d0d1_cnt), SUM(read_cnt)) AS trade_rate_d0d1
+      FROM retention_agent.agent_message_performance
+      WHERE period_grain = 'month' AND period_start = '2026-05-01' AND channel = 'push'
+
+  - name: deposit_rate_d0d1
+    definition: "Share of users who READ a message and then made a successful deposit within D0-D1."
+    formula: "deposited_d0d1_cnt / read_cnt"
+    grain: "message_id x period x channel x cohort"
+    filters: [period_grain, period_start, channel, message_id, cohort_region, cohort_client_type]
+    unit: rate
+    source_mart: agent_message_performance
+    example_question: "Did the Q2 onboarding email drive deposits last month?"
+    example_sql: >
+      SELECT SAFE_DIVIDE(SUM(deposited_d0d1_cnt), SUM(read_cnt)) AS deposit_rate_d0d1
+      FROM retention_agent.agent_message_performance
+      WHERE period_grain = 'month' AND period_start = '2026-05-01' AND channel = 'email'
+
+  # --- Dimension 2: engagement quality ---
+  - name: read_rate
+    definition: "Share of delivered messages that were read. 'Read' = human open or click (machine opens excluded)."
+    formula: "read_cnt / users_delivered_cnt"
+    grain: "message_id x period x channel x cohort"
+    filters: [period_grain, period_start, channel, message_id, cohort_region]
+    unit: rate
+    source_mart: agent_message_performance
+    example_question: "What was the read rate for email to EU clients in May 2026?"
+    example_sql: >
+      SELECT SAFE_DIVIDE(SUM(read_cnt), SUM(users_delivered_cnt)) AS read_rate
+      FROM retention_agent.agent_message_performance
+      WHERE period_grain = 'month' AND period_start = '2026-05-01'
+        AND channel = 'email' AND cohort_region = 'France'
+
+  - name: ctr
+    definition: "Click-through rate among human openers (excludes Apple-MPP machine opens)."
+    formula: "clicked_cnt / opened_human_cnt"
+    grain: "message_id x period x channel x cohort"
+    filters: [period_grain, period_start, channel, message_id]
+    unit: rate
+    source_mart: agent_message_performance
+    example_question: "What was the CTR of the welcome push last week?"
+    example_sql: >
+      SELECT SAFE_DIVIDE(SUM(clicked_cnt), SUM(opened_human_cnt)) AS ctr
+      FROM retention_agent.agent_message_performance
+      WHERE period_grain = 'week' AND channel = 'push' AND message_id = '<id>'
+
+  - name: machine_open_share
+    definition: "Diagnostic: share of opens that are machine (Apple MPP) opens. Machine opens are NEVER counted as read."
+    formula: "opened_machine_cnt / (opened_human_cnt + opened_machine_cnt)"
+    grain: "message_id x period x channel x cohort"
+    filters: [period_grain, period_start, channel]
+    unit: rate
+    source_mart: agent_message_performance
+    example_question: "How inflated are our email opens by Apple Mail?"
+    example_sql: >
+      SELECT SAFE_DIVIDE(SUM(opened_machine_cnt), SUM(opened_human_cnt) + SUM(opened_machine_cnt)) AS machine_open_share
+      FROM retention_agent.agent_message_performance
+      WHERE period_grain = 'month' AND channel = 'email'
+
+  - name: unsub_rate
+    definition: "Share of delivered messages that resulted in an unsubscribe."
+    formula: "unsubscribed_cnt / users_delivered_cnt"
+    grain: "message_id x period x channel x cohort"
+    filters: [period_grain, period_start, channel, message_id]
+    unit: rate
+    source_mart: agent_message_performance
+    example_question: "Did any campaign spike unsubscribes in May?"
+    example_sql: >
+      SELECT message_id, SAFE_DIVIDE(SUM(unsubscribed_cnt), SUM(users_delivered_cnt)) AS unsub_rate
+      FROM retention_agent.agent_message_performance
+      WHERE period_grain = 'month' AND period_start = '2026-05-01' AND channel = 'email'
+      GROUP BY message_id ORDER BY unsub_rate DESC
+
+  - name: bounce_rate
+    definition: "Share of delivered/sent messages that bounced (deliverability signal)."
+    formula: "bounced_cnt / users_sent_cnt"
+    grain: "message_id x period x channel x cohort"
+    filters: [period_grain, period_start, channel, message_id]
+    unit: rate
+    source_mart: agent_message_performance
+    example_question: "What's our email bounce rate trend?"
+    example_sql: >
+      SELECT period_start, SAFE_DIVIDE(SUM(bounced_cnt), SUM(users_sent_cnt)) AS bounce_rate
+      FROM retention_agent.agent_message_performance
+      WHERE period_grain = 'month' AND channel = 'email'
+      GROUP BY period_start ORDER BY period_start
+
+  - name: delivery_rate
+    definition: "Share of sent messages that were delivered."
+    formula: "users_delivered_cnt / users_sent_cnt"
+    grain: "message_id x period x channel x cohort"
+    filters: [period_grain, period_start, channel, message_id]
+    unit: rate
+    source_mart: agent_message_performance
+    example_question: "What was the delivery rate for the launch campaign?"
+    example_sql: >
+      SELECT SAFE_DIVIDE(SUM(users_delivered_cnt), SUM(users_sent_cnt)) AS delivery_rate
+      FROM retention_agent.agent_message_performance
+      WHERE period_grain = 'month' AND message_id = '<id>'
+
+  # --- Dimension 4 (value) ---
+  - name: deposit_value_d0d1_usd
+    definition: "Total USD value of deposits made within D0-D1 of reading a message. USD deposits only (no FX); see locked_definitions.value_currency_caveat."
+    formula: "SUM(deposit_amount_d0d1_usd)"
+    grain: "message_id x period x channel x cohort"
+    filters: [period_grain, period_start, channel, message_id, cohort_region]
+    unit: usd
+    source_mart: agent_message_performance
+    example_question: "How much deposit value did the May reactivation push drive?"
+    example_sql: >
+      SELECT SUM(deposit_amount_d0d1_usd) AS deposit_value_d0d1_usd
+      FROM retention_agent.agent_message_performance
+      WHERE period_grain = 'month' AND period_start = '2026-05-01' AND channel = 'push'
+
+  # --- Dimension 4 (lifecycle movement) ---
+  - name: churn_rate
+    definition: "Share of users Active at period start who became Churned during the period. (Blueprint B4: churned_in_p / active_at_start_p.)"
+    formula: "churned_in_period_cnt / active_at_start_cnt"
+    grain: "period x cohort"
+    filters: [period_grain, period_start, cohort_region, cohort_client_type, cohort_first_trade_month]
+    unit: rate
+    source_mart: agent_lifecycle_movement
+    example_question: "What was monthly churn for EU clients in May 2026?"
+    example_sql: >
+      SELECT SAFE_DIVIDE(SUM(churned_in_period_cnt), SUM(active_at_start_cnt)) AS churn_rate
+      FROM retention_agent.agent_lifecycle_movement
+      WHERE period_grain = 'month' AND period_start = '2026-05-01' AND cohort_region = 'France'
+
+  - name: reactivation_rate
+    definition: "Share of users dormant-or-churned at period start who traded again during the period. (Blueprint B4: reactivated_in_p / dormant_or_churned_at_start_p.)"
+    formula: "reactivated_in_period_cnt / dormant_or_churned_at_start_cnt"
+    grain: "period x cohort"
+    filters: [period_grain, period_start, cohort_region, cohort_client_type, cohort_first_trade_month]
+    unit: rate
+    source_mart: agent_lifecycle_movement
+    example_question: "What was reactivation rate for EU clients in May 2026?"
+    example_sql: >
+      SELECT SAFE_DIVIDE(SUM(reactivated_in_period_cnt), SUM(dormant_or_churned_at_start_cnt)) AS reactivation_rate
+      FROM retention_agent.agent_lifecycle_movement
+      WHERE period_grain = 'month' AND period_start = '2026-05-01' AND cohort_region = 'France'
+
+  # --- Lifecycle distribution ---
+  - name: lifecycle_status_count
+    definition: "Number of users in a given lifecycle status on a snapshot date (a STOCK — never sum across dates)."
+    formula: "SUM(user_cnt)"
+    grain: "snapshot_date x lifecycle_status x cohort"
+    filters: [snapshot_date, lifecycle_status, cohort_region, cohort_client_type, cohort_first_trade_month]
+    unit: count
+    source_mart: agent_lifecycle_distribution
+    example_question: "How many clients were Churned on 2026-05-31?"
+    example_sql: >
+      SELECT lifecycle_status, SUM(user_cnt) AS users
+      FROM retention_agent.agent_lifecycle_distribution
+      WHERE snapshot_date = '2026-05-31'
+      GROUP BY lifecycle_status ORDER BY users DESC
+
+  - name: at_risk_funded_share
+    definition: "Among Churned users on a snapshot date, the share that are at_risk_funded (still deposited within last 30d) — win-back targets."
+    formula: "at_risk_funded_cnt / user_cnt (filtered to lifecycle_status = 'Churned')"
+    grain: "snapshot_date x cohort"
+    filters: [snapshot_date, cohort_region, cohort_client_type]
+    unit: rate
+    source_mart: agent_lifecycle_distribution
+    example_question: "What share of churned clients are still funded (win-back) on 2026-05-31?"
+    example_sql: >
+      SELECT SAFE_DIVIDE(SUM(at_risk_funded_cnt), SUM(user_cnt)) AS at_risk_funded_share
+      FROM retention_agent.agent_lifecycle_distribution
+      WHERE snapshot_date = '2026-05-31' AND lifecycle_status = 'Churned'
+
+  # --- Canvas journey ---
+  - name: step_dropoff_share
+    definition: "Share of a canvas's users that exited at a given step (where the journey leaks)."
+    formula: "exited_here_cnt / canvas_users_total"
+    grain: "canvas_id x canvas_step_id"
+    filters: [canvas_id, canvas_step_id]
+    unit: rate
+    source_mart: agent_canvas_journey
+    example_question: "Which step loses the most people in the onboarding canvas?"
+    example_sql: >
+      SELECT design_step_name, SAFE_DIVIDE(exited_here_cnt, canvas_users_total) AS dropoff_share
+      FROM retention_agent.agent_canvas_journey
+      WHERE canvas_id = '<id>' ORDER BY dropoff_share DESC
+
+  - name: step_reach_share
+    definition: "Share of a canvas's users that reached a given step."
+    formula: "users_reached_cnt / canvas_users_total"
+    grain: "canvas_id x canvas_step_id"
+    filters: [canvas_id, canvas_step_id]
+    unit: rate
+    source_mart: agent_canvas_journey
+    example_question: "How far through the canvas do most users get?"
+    example_sql: >
+      SELECT design_step_name, avg_step_seq, SAFE_DIVIDE(users_reached_cnt, canvas_users_total) AS reach_share
+      FROM retention_agent.agent_canvas_journey
+      WHERE canvas_id = '<id>' ORDER BY avg_step_seq
+
+  # --- Dimension 3: incrementality (CONDITIONAL) ---
+  - name: trade_lift_d0d1
+    definition: "Causal D0-D1 trade lift vs a held-out control. ONLY defined for canvases with has_holdout_flag = TRUE; otherwise answer 'no holdout configured — lift not measurable' (never fabricate lift)."
+    formula: "(SUM trade where arm='treatment')/(users where arm='treatment') - (SUM trade where arm='control')/(users where arm='control')"
+    grain: "canvas_id x cohort x arm"
+    filters: [canvas_id, cohort_region, cohort_client_type]
+    unit: rate_delta
+    source_mart: agent_canvas_incrementality
+    example_question: "Did the Spot Crypto launch drive incremental trades vs control?"
+    example_sql: >
+      SELECT
+        SAFE_DIVIDE(SUM(IF(arm='treatment', traded_d0d1_cnt, 0)), SUM(IF(arm='treatment', users_cnt, 0)))
+        - SAFE_DIVIDE(SUM(IF(arm='control', traded_d0d1_cnt, 0)), SUM(IF(arm='control', users_cnt, 0))) AS trade_lift_d0d1
+      FROM retention_agent.agent_canvas_incrementality
+      WHERE canvas_id = '<spot_crypto_canvas_id>'
+
+  - name: deposit_lift_d0d1
+    definition: "Causal D0-D1 deposit-rate lift vs a held-out control. Same holdout condition as trade_lift_d0d1."
+    formula: "(deposited_d0d1 rate where arm='treatment') - (deposited_d0d1 rate where arm='control')"
+    grain: "canvas_id x cohort x arm"
+    filters: [canvas_id, cohort_region, cohort_client_type]
+    unit: rate_delta
+    source_mart: agent_canvas_incrementality
+    example_question: "Did the Spot Crypto launch drive incremental deposits vs control?"
+    example_sql: >
+      SELECT
+        SAFE_DIVIDE(SUM(IF(arm='treatment', deposited_d0d1_cnt, 0)), SUM(IF(arm='treatment', users_cnt, 0)))
+        - SAFE_DIVIDE(SUM(IF(arm='control', deposited_d0d1_cnt, 0)), SUM(IF(arm='control', users_cnt, 0))) AS deposit_lift_d0d1
+      FROM retention_agent.agent_canvas_incrementality
+      WHERE canvas_id = '<spot_crypto_canvas_id>'

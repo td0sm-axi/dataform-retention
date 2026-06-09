@@ -1,0 +1,80 @@
+config {
+  type: "incremental",
+  schema: "retention_model",
+  description: "Row-level daily lifecycle state machine, one row per user_id x snapshot_date (NOT agent-readable — user grain). Implements the locked blueprint B4 ladder as a single documented CASE: NTC / Active / Reactivated_Dormant{depth} / Dormant_7/14/30 / Churned, with an explicit terminal Churned (>= churnDays) and at_risk_funded = Churned + a deposit in the last 30d. Never-traded contacts are excluded from the ladder (B5). Replaces legacy client_lifecycle_status_daily; fixes the invented-trade COALESCE and the missing terminal Churned.",
+  bigquery: {
+    partitionBy: "snapshot_date",
+    clusterBy: ["user_id"]
+  },
+  assertions: {
+    uniqueKey: ["user_id", "snapshot_date"],
+    nonNull: ["user_id", "snapshot_date", "lifecycle_status"]
+  },
+  tags: ["int", "lifecycle"]
+}
+
+WITH base AS (
+  SELECT
+    au.user_id,
+    au.date AS snapshot_date,
+    au.last_traded_date,
+    DATE_DIFF(au.date, au.last_traded_date, DAY) AS days_since_last_trade,
+    ts.first_trade_date,
+    DATE_DIFF(au.date, ts.first_trade_date, DAY) AS days_since_first_trade
+  FROM ${ref("stg_active_users")} au
+  -- INNER join to trade state excludes never-traded prospects from the ladder (blueprint B5)
+  JOIN ${ref("int_user_trade_state")} ts ON ts.user_id = au.user_id
+  WHERE au.last_traded_date IS NOT NULL
+    AND ts.first_trade_date IS NOT NULL
+    ${when(incremental(), `AND au.date > (SELECT MAX(snapshot_date) FROM ${self()})`)}
+),
+
+trade_gaps AS (
+  SELECT
+    user_id,
+    trade_date,
+    DATE_DIFF(trade_date, LAG(trade_date) OVER (PARTITION BY user_id ORDER BY trade_date), DAY) AS gap_days
+  FROM (
+    SELECT DISTINCT user_id, last_traded_date AS trade_date
+    FROM ${ref("stg_active_users")}
+    WHERE last_traded_date IS NOT NULL
+  )
+),
+
+enriched AS (
+  SELECT
+    b.user_id,
+    b.snapshot_date,
+    b.last_traded_date,
+    b.days_since_last_trade,
+    b.days_since_first_trade,
+    g.gap_days AS last_trade_gap_days,
+    LOGICAL_OR(dep.user_id IS NOT NULL) AS is_funded
+  FROM base b
+  LEFT JOIN trade_gaps g ON g.user_id = b.user_id AND g.trade_date = b.last_traded_date
+  LEFT JOIN ${ref("stg_deposits")} dep
+    ON dep.user_id = b.user_id
+   AND dep.deposit_date BETWEEN DATE_SUB(b.snapshot_date, INTERVAL ${lifecycle.FUNDED_WINDOW_DAYS} DAY) AND b.snapshot_date
+  GROUP BY b.user_id, b.snapshot_date, b.last_traded_date, b.days_since_last_trade, b.days_since_first_trade, g.gap_days
+)
+
+SELECT
+  user_id,
+  snapshot_date,
+  last_traded_date,
+  days_since_last_trade,
+  days_since_first_trade,
+  CASE
+    WHEN days_since_first_trade <= ${lifecycle.NTC_DAYS} THEN 'NTC'
+    WHEN days_since_last_trade <= ${lifecycle.ACTIVE_MAX} AND last_trade_gap_days >= ${lifecycle.REACTIVATION_GAP_MIN}
+      THEN CONCAT('Reactivated_Dormant', ${lifecycle.depthFromGap("last_trade_gap_days")})
+    WHEN days_since_last_trade <= ${lifecycle.ACTIVE_MAX} THEN 'Active'
+    WHEN days_since_last_trade BETWEEN ${lifecycle.ACTIVE_MAX + 1} AND ${lifecycle.DORMANT_7_MAX} THEN 'Dormant_7'
+    WHEN days_since_last_trade BETWEEN ${lifecycle.DORMANT_7_MAX + 1} AND ${lifecycle.DORMANT_14_MAX} THEN 'Dormant_14'
+    WHEN days_since_last_trade BETWEEN ${lifecycle.DORMANT_14_MAX + 1} AND ${dataform.projectConfig.vars.churnDays} THEN 'Dormant_30'
+    WHEN days_since_last_trade > ${dataform.projectConfig.vars.churnDays} THEN 'Churned'
+    ELSE 'Unknown'
+  END AS lifecycle_status,
+  (days_since_last_trade > ${dataform.projectConfig.vars.churnDays} AND is_funded) AS at_risk_funded,
+  is_funded
+FROM enriched

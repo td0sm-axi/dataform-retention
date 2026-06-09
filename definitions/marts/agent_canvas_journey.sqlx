@@ -1,0 +1,48 @@
+config {
+  type: "table",
+  schema: "retention_agent",
+  description: "AGENT MART. Canvas journey drop-off, one row per canvas_id x canvas_step_id (all-time). Step labels/types from the Braze design dictionary (probe 13). USER-grained: canvas_entry_id is not a per-user key (validated 2026-06-09), so counts are distinct users. ADDITIVE COUNTS ONLY: users reaching a step and users exiting at a step; drop-off/reach shares are computed by the catalog from users_reached_cnt / exited_here_cnt vs canvas_users_total. No raw PII.",
+  bigquery: { clusterBy: ["canvas_id"] },
+  assertions: {
+    uniqueKey: ["canvas_id", "canvas_step_id"],
+    nonNull: ["canvas_id", "canvas_step_id"]
+  },
+  tags: ["mart", "agent", "canvas"]
+}
+
+WITH canvas_totals AS (
+  SELECT canvas_id, COUNT(DISTINCT external_user_id) AS canvas_users_total
+  FROM ${ref("int_canvas_journey")}
+  GROUP BY canvas_id
+),
+
+by_step AS (
+  SELECT
+    canvas_id,
+    REGEXP_REPLACE(ANY_VALUE(canvas_name), r'^[0-9]+_', '') AS canvas_name,
+    canvas_step_id,
+    ANY_VALUE(runtime_step_name) AS runtime_step_name,
+    ANY_VALUE(design_step_name)  AS design_step_name,
+    ANY_VALUE(step_type)         AS step_type,
+    ANY_VALUE(step_channels)     AS step_channels,
+    ROUND(AVG(step_seq), 1)      AS avg_step_seq,
+    COUNT(DISTINCT external_user_id) AS users_reached_cnt,
+    COUNT(DISTINCT IF(exited_here, external_user_id, NULL)) AS exited_here_cnt
+  FROM ${ref("int_canvas_journey")}
+  GROUP BY canvas_id, canvas_step_id
+)
+
+SELECT
+  s.canvas_id,
+  s.canvas_name,
+  s.canvas_step_id,
+  s.runtime_step_name,
+  s.design_step_name,
+  s.step_type,
+  s.step_channels,
+  s.avg_step_seq,
+  t.canvas_users_total,
+  s.users_reached_cnt,
+  s.exited_here_cnt
+FROM by_step s
+JOIN canvas_totals t USING (canvas_id)

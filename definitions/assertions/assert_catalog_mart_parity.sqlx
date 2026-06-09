@@ -1,0 +1,39 @@
+config {
+  type: "assertion",
+  schema: "retention_model_assertions",
+  description: "CI parity gate: fails if any column documented in catalog/dictionary.yaml is missing from the live agent marts, OR if any agent_* mart column is undocumented. Keeps the metric catalog and the marts in sync (build checklist B4). Runs after the agent marts.",
+  dependencies: [
+    "agent_message_performance",
+    "agent_canvas_journey",
+    "agent_lifecycle_distribution",
+    "agent_lifecycle_movement",
+    "agent_canvas_incrementality"
+  ],
+  tags: ["assertion", "catalog"]
+}
+
+WITH expected AS (
+  SELECT table_name, column_name FROM UNNEST([
+    ${catalog_columns.pairs.map(p => `STRUCT('${p.table}' AS table_name, '${p.column}' AS column_name)`).join(",\n    ")}
+  ])
+),
+
+actual AS (
+  SELECT table_name, column_name
+  FROM `owox-bi-439508.retention_agent`.INFORMATION_SCHEMA.COLUMNS
+  WHERE table_name LIKE 'agent_%'
+)
+
+-- documented but missing from BigQuery
+SELECT 'missing_in_bq' AS issue, e.table_name, e.column_name
+FROM expected e
+LEFT JOIN actual a USING (table_name, column_name)
+WHERE a.column_name IS NULL
+
+UNION ALL
+
+-- present in BigQuery but undocumented
+SELECT 'undocumented' AS issue, a.table_name, a.column_name
+FROM actual a
+LEFT JOIN expected e USING (table_name, column_name)
+WHERE e.column_name IS NULL

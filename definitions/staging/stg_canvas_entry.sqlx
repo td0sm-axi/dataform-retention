@@ -1,0 +1,35 @@
+config {
+  type: "incremental",
+  schema: "retention_model",
+  description: "Canvas entry events, one row per user x canvas-entry instance. Source: braze_currents_data.canvas_entry_* (probe 12). Carries in_control_group (the only holdout/control signal in Currents; 0% null). The entry table's `id` IS the entry instance key referenced by canvas_step_progression.canvas_entry_id, so it is aliased canvas_entry_id here.",
+  bigquery: {
+    partitionBy: "event_date",
+    clusterBy: ["canvas_id"]
+  },
+  assertions: {
+    nonNull: ["external_user_id", "canvas_id", "canvas_entry_id", "event_ts"]
+  },
+  tags: ["stg", "braze", "canvas"]
+}
+
+js {
+  const suffixBound = incremental()
+    ? "FORMAT_DATE('%Y%m%d', DATE_SUB(CURRENT_DATE(), INTERVAL 10 DAY))"
+    : `'${dataform.projectConfig.vars.brazeStartSuffix}'`;
+}
+
+SELECT
+  id AS canvas_entry_id,
+  external_user_id,
+  canvas_id,
+  canvas_name,
+  canvas_variation_id,
+  in_control_group,
+  TIMESTAMP_SECONDS(time) AS event_ts,
+  DATE(TIMESTAMP_SECONDS(time)) AS event_date
+FROM ${src.wildcard("braze_currents_data", "canvas_entry")}
+WHERE _TABLE_SUFFIX >= ${suffixBound}
+  AND DATE(TIMESTAMP_SECONDS(time)) >= DATE('${dataform.projectConfig.vars.startDate}')
+  AND external_user_id IS NOT NULL
+  AND canvas_id IS NOT NULL
+  ${when(incremental(), `AND DATE(TIMESTAMP_SECONDS(time)) > (SELECT MAX(event_date) FROM ${self()})`)}

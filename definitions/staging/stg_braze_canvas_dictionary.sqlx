@@ -1,0 +1,23 @@
+config {
+  type: "table",
+  schema: "retention_model",
+  description: "Cleaned Braze design-time canvas step dictionary: step id -> name / type / routing, harvested from /canvas/details (probe 13; host rest.iad-06.braze.com). One row per canvas_id x canvas_step_id. Used to label the runtime canvas journey (probe 08). Refresh by re-running scripts/harvest_braze_canvas_dictionary.mjs + bq load.",
+  bigquery: { clusterBy: ["canvas_id"] },
+  assertions: {
+    nonNull: ["canvas_id"]
+  },
+  tags: ["stg", "braze", "canvas"]
+}
+
+SELECT
+  canvas_id,
+  canvas_name,
+  canvas_step_id,
+  canvas_step_name AS design_step_name,
+  step_type,                                   -- message | decision_split | audience_paths | delay | action_paths | ...
+  channels,                                    -- comma-joined channel list for the step (e.g. 'ios_push,android_push')
+  SAFE.PARSE_JSON(next_step_ids) AS next_step_ids_json,
+  ARRAY_LENGTH(JSON_QUERY_ARRAY(SAFE.PARSE_JSON(next_step_ids))) AS next_step_count
+FROM ${ref("braze_canvas_dictionary_raw")}
+WHERE canvas_step_id IS NOT NULL
+QUALIFY ROW_NUMBER() OVER (PARTITION BY canvas_id, canvas_step_id ORDER BY canvas_step_name) = 1

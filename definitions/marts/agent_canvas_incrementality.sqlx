@@ -1,0 +1,64 @@
+config {
+  type: "table",
+  schema: "retention_agent",
+  description: "AGENT MART (CONDITIONAL). Control-vs-treatment D0-D1 action counts for canvases that actually ran a Braze holdout (canvas_entry.in_control_group). Grain: canvas_id x cohort x arm (control|treatment). ONLY holdout canvases get rows (probe 12: effectively the March-2026 Spot Crypto launch today); for any other message the agent MUST answer 'no holdout configured — lift not measurable' and never fabricate lift. Lift (trade_lift_d0d1 = trade_rate[treatment] - trade_rate[control]) is computed by the catalog. The control flag is carried from canvas_entry down by external_user_id x canvas_id x canvas_entry_id. No raw PII.",
+  bigquery: { clusterBy: ["canvas_id", "arm"] },
+  assertions: {
+    uniqueKey: ["canvas_id", "cohort_first_trade_month", "cohort_region", "cohort_client_type", "arm"],
+    nonNull: ["canvas_id", "arm", "has_holdout_flag"]
+  },
+  tags: ["mart", "agent", "canvas", "incrementality"]
+}
+
+WITH holdout_canvases AS (
+  SELECT DISTINCT canvas_id
+  FROM ${ref("stg_canvas_entry")}
+  WHERE in_control_group IS TRUE
+),
+
+entries AS (
+  -- one row per user x arm x holdout-canvas; earliest entry is the D0-D1 anchor
+  SELECT
+    ce.canvas_id,
+    ANY_VALUE(ce.canvas_name) AS canvas_name,
+    ce.external_user_id,
+    IF(ce.in_control_group, 'control', 'treatment') AS arm,
+    MIN(ce.event_date) AS entry_date
+  FROM ${ref("stg_canvas_entry")} ce
+  JOIN holdout_canvases h USING (canvas_id)
+  GROUP BY ce.canvas_id, ce.external_user_id, IF(ce.in_control_group, 'control', 'treatment')
+),
+
+acted AS (
+  SELECT
+    e.canvas_id,
+    e.canvas_name,
+    e.external_user_id,
+    e.arm,
+    LOGICAL_OR(aa.action_type = 'trade')   AS traded_d0d1,
+    LOGICAL_OR(aa.action_type = 'deposit') AS deposited_d0d1,
+    SUM(IF(aa.action_type = 'deposit', aa.deposit_amount_usd, 0)) AS deposit_amount_usd,
+    MAX(IF(aa.action_type = 'deposit', aa.deposit_usd_cnt, 0)) > 0 AS deposited_usd
+  FROM entries e
+  LEFT JOIN ${ref("int_activation_action")} aa
+    ON aa.user_id = e.external_user_id
+   AND aa.action_date BETWEEN e.entry_date AND DATE_ADD(e.entry_date, INTERVAL 1 DAY)
+  GROUP BY e.canvas_id, e.canvas_name, e.external_user_id, e.arm
+)
+
+SELECT
+  a.canvas_id,
+  REGEXP_REPLACE(ANY_VALUE(a.canvas_name), r'^[0-9]+_', '') AS canvas_name,
+  c.cohort_first_trade_month,
+  COALESCE(c.cohort_region, 'Unknown')      AS cohort_region,
+  COALESCE(c.cohort_client_type, 'Unknown') AS cohort_client_type,
+  a.arm,
+  COUNT(DISTINCT a.external_user_id) AS users_cnt,
+  COUNTIF(a.traded_d0d1)    AS traded_d0d1_cnt,
+  COUNTIF(a.deposited_d0d1) AS deposited_d0d1_cnt,
+  COUNTIF(a.deposited_usd)  AS deposited_usd_cnt,
+  SUM(a.deposit_amount_usd) AS deposit_amount_usd,
+  TRUE AS has_holdout_flag
+FROM acted a
+LEFT JOIN ${ref("dim_user_cohort")} c ON c.user_id = a.external_user_id
+GROUP BY a.canvas_id, c.cohort_first_trade_month, cohort_region, cohort_client_type, a.arm

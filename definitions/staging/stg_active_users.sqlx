@@ -1,0 +1,29 @@
+config {
+  type: "incremental",
+  schema: "retention_model",
+  description: "Cleaned daily trading snapshot, one row per user_id x data-date. Source: CRM_Data.active_users_v2_* (probe 03). Standardised on the `date` (data date) column, not the shard suffix (load date). No business logic.",
+  bigquery: {
+    partitionBy: "date",
+    clusterBy: ["user_id"]
+  },
+  assertions: {
+    uniqueKey: ["user_id", "date"],
+    nonNull: ["user_id", "date"]
+  },
+  tags: ["stg", "trading"]
+}
+
+SELECT
+  user_id,
+  date,
+  -- normalise legacy platform alias (Swan -> ATP), per legacy lifecycle SQL
+  CASE WHEN last_traded_platform = 'Swan' THEN 'ATP' ELSE last_traded_platform END AS last_traded_platform,
+  last_traded_date,
+  activity AS is_active_day
+FROM ${src.wildcard("CRM_Data", "active_users_v2")}
+WHERE _TABLE_SUFFIX >= ${when(incremental(),
+        `FORMAT_DATE('%Y%m%d', DATE_SUB(CURRENT_DATE(), INTERVAL 10 DAY))`,
+        `'${dataform.projectConfig.vars.tradingStartSuffix}'`)}
+  AND date >= DATE('${dataform.projectConfig.vars.startDate}')
+  AND user_id IS NOT NULL
+  ${when(incremental(), `AND date > (SELECT MAX(date) FROM ${self()})`)}

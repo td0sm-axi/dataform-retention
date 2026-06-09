@@ -1,0 +1,113 @@
+# Agent-mart data dictionary — one entry per agent-readable column (machine-readable).
+# CHECKED-IN + canonical. Mirrored into BigQuery column descriptions by the build; a CI assertion
+# (scripts/check_catalog_drift.mjs) checks every column here exists in BigQuery AND every agent_* mart
+# column has an entry here (no drift in either direction).
+#
+# No column here is PII: cohort geography/device are coarse, non-identifying (probe 11); no email/name;
+# rollups are pre-aggregated counts, never row-level events.
+
+dataset: retention_agent
+
+tables:
+  agent_message_performance:
+    grain: "message_id x period_grain/period_start x channel x cohort (8 cohort dims)"
+    join_keys: [message_id, canvas_id]
+    allowed_filters: [period_grain, period_start, channel, message_id, message_type,
+                      cohort_first_trade_month, cohort_region, cohort_device_category,
+                      cohort_device_os, cohort_client_type, cohort_acq_source, cohort_acq_medium, cohort_acq_campaign]
+    note: "ALWAYS filter period_grain ('month'|'week'); never aggregate across grains (double-counts)."
+  agent_canvas_journey:
+    grain: "canvas_id x canvas_step_id (all-time)"
+    join_keys: [canvas_id, canvas_step_id]
+    allowed_filters: [canvas_id, canvas_step_id, step_type]
+  agent_lifecycle_distribution:
+    grain: "snapshot_date x lifecycle_status x cohort (first-trade month x region x client_type)"
+    join_keys: []
+    allowed_filters: [snapshot_date, lifecycle_status, cohort_first_trade_month, cohort_region, cohort_client_type]
+    note: "STOCK (point-in-time). Filter to a snapshot_date; never sum user_cnt across snapshot_dates."
+  agent_lifecycle_movement:
+    grain: "period_grain/period_start x cohort (first-trade month x region x client_type)"
+    join_keys: []
+    allowed_filters: [period_grain, period_start, cohort_first_trade_month, cohort_region, cohort_client_type]
+    note: "ALWAYS filter period_grain ('month'|'week')."
+  agent_canvas_incrementality:
+    grain: "canvas_id x cohort x arm (control|treatment) — ONLY holdout canvases (probe 12)"
+    join_keys: [canvas_id]
+    allowed_filters: [canvas_id, arm, cohort_first_trade_month, cohort_region, cohort_client_type]
+    note: "No row => no holdout configured => agent must refuse lift."
+
+columns:
+  # ---- agent_message_performance ----
+  - { table: agent_message_performance, column: message_id,               is_pii: false, description: "Message rollup key = COALESCE(campaign_id, canvas_id) (locked)." }
+  - { table: agent_message_performance, column: message_type,             is_pii: false, description: "'campaign' | 'canvas'." }
+  - { table: agent_message_performance, column: message_name,             is_pii: false, description: "Human label (campaign/canvas name), Braze date prefix stripped." }
+  - { table: agent_message_performance, column: channel,                  is_pii: false, description: "'email' | 'push' | 'in_app'." }
+  - { table: agent_message_performance, column: period_grain,             is_pii: false, description: "'month' | 'week'. MUST be filtered." }
+  - { table: agent_message_performance, column: period_start,             is_pii: false, description: "First day of the period (month start / ISO Monday). Anchored on send date." }
+  - { table: agent_message_performance, column: cohort_first_trade_month, is_pii: false, description: "Cohort: month of the user's first trade (NULL for never-traded prospects)." }
+  - { table: agent_message_performance, column: cohort_region,            is_pii: false, description: "Cohort region (geo_country) or 'Unknown'." }
+  - { table: agent_message_performance, column: cohort_device_category,   is_pii: false, description: "Phone | Desktop | Tablet | ... or 'Unknown'." }
+  - { table: agent_message_performance, column: cohort_device_os,         is_pii: false, description: "Device OS or 'Unknown'." }
+  - { table: agent_message_performance, column: cohort_client_type,       is_pii: false, description: "Client type or 'Unknown'." }
+  - { table: agent_message_performance, column: cohort_acq_source,        is_pii: false, description: "Attributed acquisition source or 'Unknown'." }
+  - { table: agent_message_performance, column: cohort_acq_medium,        is_pii: false, description: "Attributed acquisition medium or 'Unknown'." }
+  - { table: agent_message_performance, column: cohort_acq_campaign,      is_pii: false, description: "Attributed acquisition campaign or 'Unknown'." }
+  - { table: agent_message_performance, column: users_sent_cnt,           is_pii: false, description: "Distinct users sent the message (reach)." }
+  - { table: agent_message_performance, column: users_delivered_cnt,      is_pii: false, description: "Distinct users the message was delivered to." }
+  - { table: agent_message_performance, column: opened_human_cnt,         is_pii: false, description: "Distinct human openers (excludes Apple-MPP machine opens)." }
+  - { table: agent_message_performance, column: opened_machine_cnt,       is_pii: false, description: "Diagnostic: machine (MPP) openers; never counted as read." }
+  - { table: agent_message_performance, column: read_cnt,                 is_pii: false, description: "Distinct users who READ = human open OR click (locked)." }
+  - { table: agent_message_performance, column: clicked_cnt,              is_pii: false, description: "Distinct users who clicked." }
+  - { table: agent_message_performance, column: unsubscribed_cnt,         is_pii: false, description: "Distinct users who unsubscribed." }
+  - { table: agent_message_performance, column: bounced_cnt,              is_pii: false, description: "Distinct users whose message bounced." }
+  - { table: agent_message_performance, column: traded_d0d1_cnt,          is_pii: false, description: "Distinct readers who traded within D0-D1 of reading." }
+  - { table: agent_message_performance, column: deposited_d0d1_cnt,       is_pii: false, description: "Distinct readers who deposited (any currency) within D0-D1." }
+  - { table: agent_message_performance, column: deposited_usd_cnt,        is_pii: false, description: "Of those, distinct readers with a USD deposit in D0-D1." }
+  - { table: agent_message_performance, column: deposit_amount_d0d1_usd,  is_pii: false, description: "Sum of USD-currency deposit value in D0-D1 (USD only; no FX)." }
+
+  # ---- agent_canvas_journey ----
+  - { table: agent_canvas_journey, column: canvas_id,            is_pii: false, description: "Braze canvas id." }
+  - { table: agent_canvas_journey, column: canvas_name,          is_pii: false, description: "Canvas name, Braze date prefix stripped." }
+  - { table: agent_canvas_journey, column: canvas_step_id,       is_pii: false, description: "Braze canvas step id." }
+  - { table: agent_canvas_journey, column: runtime_step_name,    is_pii: false, description: "Step name as seen in runtime Currents events." }
+  - { table: agent_canvas_journey, column: design_step_name,     is_pii: false, description: "Step name from the design-time /canvas/details dictionary (probe 13)." }
+  - { table: agent_canvas_journey, column: step_type,            is_pii: false, description: "Design step type: message | decision_split | audience_paths | delay | action_paths | ..." }
+  - { table: agent_canvas_journey, column: step_channels,        is_pii: false, description: "Channels the step sends on (e.g. 'ios_push,android_push')." }
+  - { table: agent_canvas_journey, column: avg_step_seq,        is_pii: false, description: "Average position of this step in the traversal (1 = first)." }
+  - { table: agent_canvas_journey, column: canvas_users_total,  is_pii: false, description: "Total distinct users who entered the canvas (drop-off/reach denominator). canvas_entry_id is not a per-user key (validated 2026-06-09), so reach is user-based." }
+  - { table: agent_canvas_journey, column: users_reached_cnt,   is_pii: false, description: "Distinct users that reached this step." }
+  - { table: agent_canvas_journey, column: exited_here_cnt,     is_pii: false, description: "Distinct users that exited the canvas at this step." }
+
+  # ---- agent_lifecycle_distribution ----
+  - { table: agent_lifecycle_distribution, column: snapshot_date,             is_pii: false, description: "Daily snapshot date (STOCK; do not sum across dates)." }
+  - { table: agent_lifecycle_distribution, column: lifecycle_status,          is_pii: false, description: "NTC | Active | Reactivated_Dormant{7,14,30,90} | Dormant_7/14/30 | Churned." }
+  - { table: agent_lifecycle_distribution, column: cohort_first_trade_month,  is_pii: false, description: "Cohort: month of first trade." }
+  - { table: agent_lifecycle_distribution, column: cohort_region,             is_pii: false, description: "Cohort region or 'Unknown'." }
+  - { table: agent_lifecycle_distribution, column: cohort_client_type,        is_pii: false, description: "Cohort client type or 'Unknown'." }
+  - { table: agent_lifecycle_distribution, column: user_cnt,                  is_pii: false, description: "Users in this status/cohort on the snapshot date." }
+  - { table: agent_lifecycle_distribution, column: at_risk_funded_cnt,        is_pii: false, description: "Of those, users that are at_risk_funded (Churned + deposit in last 30d)." }
+
+  # ---- agent_lifecycle_movement ----
+  - { table: agent_lifecycle_movement, column: period_grain,                       is_pii: false, description: "'month' | 'week'. MUST be filtered." }
+  - { table: agent_lifecycle_movement, column: period_start,                       is_pii: false, description: "Period start (month start / ISO Monday)." }
+  - { table: agent_lifecycle_movement, column: cohort_first_trade_month,           is_pii: false, description: "Cohort: month of first trade." }
+  - { table: agent_lifecycle_movement, column: cohort_region,                      is_pii: false, description: "Cohort region or 'Unknown'." }
+  - { table: agent_lifecycle_movement, column: cohort_client_type,                 is_pii: false, description: "Cohort client type or 'Unknown'." }
+  - { table: agent_lifecycle_movement, column: churned_in_period_cnt,              is_pii: false, description: "Users who became Churned during the period." }
+  - { table: agent_lifecycle_movement, column: reactivated_in_period_cnt,          is_pii: false, description: "Users who reactivated during the period." }
+  - { table: agent_lifecycle_movement, column: active_at_start_cnt,                is_pii: false, description: "Users Active on the period's first day (churn-rate base)." }
+  - { table: agent_lifecycle_movement, column: dormant_or_churned_at_start_cnt,    is_pii: false, description: "Users Dormant/Churned on the period's first day (reactivation-rate base)." }
+
+  # ---- agent_canvas_incrementality ----
+  - { table: agent_canvas_incrementality, column: canvas_id,                is_pii: false, description: "Braze canvas id (holdout canvases only)." }
+  - { table: agent_canvas_incrementality, column: canvas_name,              is_pii: false, description: "Canvas name, date prefix stripped." }
+  - { table: agent_canvas_incrementality, column: cohort_first_trade_month, is_pii: false, description: "Cohort: month of first trade." }
+  - { table: agent_canvas_incrementality, column: cohort_region,            is_pii: false, description: "Cohort region or 'Unknown'." }
+  - { table: agent_canvas_incrementality, column: cohort_client_type,       is_pii: false, description: "Cohort client type or 'Unknown'." }
+  - { table: agent_canvas_incrementality, column: arm,                      is_pii: false, description: "'control' | 'treatment' (from canvas_entry.in_control_group)." }
+  - { table: agent_canvas_incrementality, column: users_cnt,                is_pii: false, description: "Distinct users in the arm." }
+  - { table: agent_canvas_incrementality, column: traded_d0d1_cnt,          is_pii: false, description: "Users in the arm who traded within D0-D1 of canvas entry." }
+  - { table: agent_canvas_incrementality, column: deposited_d0d1_cnt,       is_pii: false, description: "Users in the arm who deposited (any currency) within D0-D1." }
+  - { table: agent_canvas_incrementality, column: deposited_usd_cnt,        is_pii: false, description: "Of those, users with a USD deposit in D0-D1." }
+  - { table: agent_canvas_incrementality, column: deposit_amount_usd,       is_pii: false, description: "Sum of USD deposit value in D0-D1 (USD only; no FX)." }
+  - { table: agent_canvas_incrementality, column: has_holdout_flag,         is_pii: false, description: "TRUE for every row (this mart exists only for holdout canvases)." }

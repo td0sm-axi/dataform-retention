@@ -1,0 +1,31 @@
+config {
+  type: "incremental",
+  schema: "retention_model",
+  description: "Cleaned revenue events, one row per event with the revenue value extracted from the properties[] array. Source: CRM_Data.revenue_v2_* (probe 02). No business logic.",
+  bigquery: {
+    partitionBy: "event_date",
+    clusterBy: ["user_id"]
+  },
+  assertions: {
+    nonNull: ["user_id", "event_ts", "event_date"]
+  },
+  tags: ["stg", "revenue"]
+}
+
+SELECT
+  event_id,
+  user_id,
+  event_timestamp AS event_ts,
+  DATE(event_timestamp) AS event_date,
+  -- revenue value lives in properties[]; pull the first numeric 'revenue'/'value' property if present
+  SAFE_CAST(
+    (SELECT p.property_value FROM UNNEST(properties) p
+     WHERE LOWER(p.property_name) IN ('revenue', 'value', 'amount') LIMIT 1) AS FLOAT64
+  ) AS revenue_value
+FROM ${src.wildcard("CRM_Data", "revenue_v2")}
+WHERE _TABLE_SUFFIX >= ${when(incremental(),
+        `FORMAT_DATE('%Y%m%d', DATE_SUB(CURRENT_DATE(), INTERVAL 10 DAY))`,
+        `'${dataform.projectConfig.vars.tradingStartSuffix}'`)}
+  AND DATE(event_timestamp) >= DATE('${dataform.projectConfig.vars.startDate}')
+  AND user_id IS NOT NULL
+  ${when(incremental(), `AND DATE(event_timestamp) > (SELECT MAX(event_date) FROM ${self()})`)}

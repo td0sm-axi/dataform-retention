@@ -1,0 +1,23 @@
+config {
+  type: "table",
+  schema: "retention_model",
+  description: "First new-to-client (NTC / first-trade) event per user, with client_type and platform extracted from properties[]. Source: CRM_Data.events_ntc_v2_* (probe 02). Small (~114K events); full refresh. No business logic beyond first-event selection.",
+  bigquery: { clusterBy: ["user_id"] },
+  assertions: {
+    uniqueKey: ["user_id"],
+    nonNull: ["user_id", "ntc_event_date"]
+  },
+  tags: ["stg", "trading"]
+}
+
+SELECT
+  user_id,
+  MIN(DATE(event_timestamp)) AS ntc_event_date,
+  ANY_VALUE((SELECT p.property_value FROM UNNEST(properties) p WHERE p.property_name = 'client_type' LIMIT 1)) AS client_type,
+  ANY_VALUE((SELECT p.property_value FROM UNNEST(properties) p WHERE p.property_name = 'platform'    LIMIT 1)) AS ntc_platform
+FROM ${src.wildcard("CRM_Data", "events_ntc_v2")}
+-- NTC history reaches back to 2025-04 (probe 02), earlier than the trading floor; pin a wide floor so
+-- the first-trade reconciliation sees the earliest first-trade signal.
+WHERE _TABLE_SUFFIX >= '20250101'
+  AND user_id IS NOT NULL
+GROUP BY user_id

@@ -1,0 +1,75 @@
+config {
+  type: "table",
+  schema: "retention_agent",
+  description: "AGENT MART. Lifecycle movement: churn/reactivation EVENT counts plus the BASE populations they are measured against, per period x cohort. Grain: period_grain x period_start x cohort (first-trade month x region x client_type). ADDITIVE COUNTS ONLY — churn_rate = churned_in_period_cnt / active_at_start_cnt and reactivation_rate = reactivated_in_period_cnt / dormant_or_churned_at_start_cnt are computed by the catalog (blueprint B4). Emits BOTH monthly and weekly: ALWAYS filter period_grain. Bases are the status stock on the period's first day. No raw PII.",
+  bigquery: {
+    partitionBy: "period_start",
+    clusterBy: ["period_grain", "cohort_region"]
+  },
+  assertions: {
+    uniqueKey: ["period_grain", "period_start", "cohort_first_trade_month", "cohort_region", "cohort_client_type"],
+    nonNull: ["period_grain", "period_start"]
+  },
+  tags: ["mart", "agent", "lifecycle"]
+}
+
+js {
+  const cohort = ["cohort_first_trade_month", "cohort_region", "cohort_client_type"];
+  const cohortSel = cohort.join(", ");
+
+  // events anywhere in the period + base population on the period's first day, joined per period x cohort
+  function grainBlock(grain, trunc) {
+    return `
+SELECT
+  '${grain}' AS period_grain,
+  period_start,
+  ${cohortSel},
+  COALESCE(e.churned_in_period_cnt, 0)            AS churned_in_period_cnt,
+  COALESCE(e.reactivated_in_period_cnt, 0)        AS reactivated_in_period_cnt,
+  COALESCE(b.active_at_start_cnt, 0)              AS active_at_start_cnt,
+  COALESCE(b.dormant_or_churned_at_start_cnt, 0)  AS dormant_or_churned_at_start_cnt
+FROM (
+  SELECT ${trunc} AS period_start, ${cohortSel},
+    COUNTIF(is_churn_event)  AS churned_in_period_cnt,
+    COUNTIF(is_react_event)  AS reactivated_in_period_cnt
+  FROM flagged
+  GROUP BY period_start, ${cohortSel}
+) e
+FULL OUTER JOIN (
+  SELECT ${trunc} AS period_start, ${cohortSel},
+    COUNTIF(is_active)             AS active_at_start_cnt,
+    COUNTIF(is_dormant_or_churned) AS dormant_or_churned_at_start_cnt
+  FROM flagged
+  WHERE snapshot_date = ${trunc}
+  GROUP BY period_start, ${cohortSel}
+) b
+USING (period_start, ${cohortSel})`;
+  }
+}
+
+WITH daily AS (
+  SELECT
+    l.user_id,
+    l.snapshot_date,
+    l.lifecycle_status,
+    c.cohort_first_trade_month,
+    COALESCE(c.cohort_region, 'Unknown')      AS cohort_region,
+    COALESCE(c.cohort_client_type, 'Unknown') AS cohort_client_type,
+    LAG(l.lifecycle_status) OVER (PARTITION BY l.user_id ORDER BY l.snapshot_date) AS prev_status
+  FROM ${ref("int_lifecycle_daily")} l
+  JOIN ${ref("dim_user_cohort")} c ON c.user_id = l.user_id
+),
+
+flagged AS (
+  SELECT
+    user_id, snapshot_date, cohort_first_trade_month, cohort_region, cohort_client_type,
+    (lifecycle_status = 'Churned' AND COALESCE(prev_status, '') != 'Churned') AS is_churn_event,
+    (lifecycle_status LIKE 'Reactivated%' AND COALESCE(prev_status, '') NOT LIKE 'Reactivated%') AS is_react_event,
+    (lifecycle_status = 'Active') AS is_active,
+    (lifecycle_status IN ('Dormant_7', 'Dormant_14', 'Dormant_30', 'Churned')) AS is_dormant_or_churned
+  FROM daily
+)
+
+${grainBlock("month", "DATE_TRUNC(snapshot_date, MONTH)")}
+UNION ALL
+${grainBlock("week", "DATE_TRUNC(snapshot_date, WEEK(MONDAY))")}
