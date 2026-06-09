@@ -27,3 +27,6 @@ WHERE _TABLE_SUFFIX >= ${when(incremental(),
   AND date >= DATE('${dataform.projectConfig.vars.startDate}')
   AND user_id IS NOT NULL
   ${when(incremental(), `AND date > (SELECT MAX(date) FROM ${self()})`)}
+-- A data `date` can appear in more than one load shard (suffix = load date; probe 03). Keep one row per
+-- (user_id, date): the latest load wins, so corrected last_traded_date supersedes the earlier load.
+QUALIFY ROW_NUMBER() OVER (PARTITION BY user_id, date ORDER BY _TABLE_SUFFIX DESC) = 1

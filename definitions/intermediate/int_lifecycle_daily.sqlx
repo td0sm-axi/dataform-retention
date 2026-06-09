@@ -26,6 +26,9 @@ WITH base AS (
   JOIN ${ref("int_user_trade_state")} ts ON ts.user_id = au.user_id
   WHERE au.last_traded_date IS NOT NULL
     AND ts.first_trade_date IS NOT NULL
+    -- drop load-boundary artifacts where the snapshot reports a trade dated AFTER the snapshot date
+    -- (negative recency); these occur only at the very start of history (probe 03 load/data-date lag)
+    AND au.last_traded_date <= au.date
     ${when(incremental(), `AND au.date > (SELECT MAX(snapshot_date) FROM ${self()})`)}
 ),
 
