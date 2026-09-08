@@ -16,5 +16,11 @@ vars:
   # Date-shard suffix floors (YYYYMMDD) — the earliest shard each family has.
   brazeStartSuffix: "20251113"      # braze_currents_data.* earliest shard (probe 01)
   tradingStartSuffix: "20250708"    # CRM_Data.active_users_v2_* earliest shard (probe 02)
+  # Email-funnel period floor (agent_message_performance, email channel only). Emails delivered
+  # before brazeStartSuffix (20251113) but opened after it produce read>delivered (orphan reads);
+  # this floor drops the Nov–Dec truncation transient. push/in_app and all trading data are
+  # unaffected (they keep the full startDate window). A small structural baseline of orphan opens
+  # (MPP/proxy opens, forwards) persists past this floor and is expected.
+  emailStartDate: "2026-01-01"
   # Locked lifecycle thresholds (blueprint B4). churnDays is tunable (probe 06).
   churnDays: "90"

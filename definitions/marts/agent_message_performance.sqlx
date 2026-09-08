@@ -1,7 +1,7 @@
 config {
   type: "table",
   schema: "retention_agent",
-  description: "AGENT MART. Reach + engagement funnel + D0-D1 action, merged into one wide table. Grain: message_id x period x channel x cohort. ADDITIVE COUNTS ONLY — rates (read_rate, ctr, trade_rate_d0d1, ...) are computed by catalog/metrics.yaml AFTER filtering, never stored. Emits BOTH monthly and weekly periods: ALWAYS filter period_grain, never aggregate across grains. 'read' = human open or click (machine opens are a diagnostic, never read). Deposit value is USD-only (multi-currency, no FX); deposited_d0d1_cnt counts all currencies. No raw PII.",
+  description: "AGENT MART. Reach + engagement funnel + D0-D1 action, merged into one wide table. Grain: message_id x period x channel x cohort. ADDITIVE COUNTS ONLY — rates (read_rate, ctr, trade_rate_d0d1, ...) are computed by catalog/metrics.yaml AFTER filtering, never stored. Emits BOTH monthly and weekly periods: ALWAYS filter period_grain, never aggregate across grains. 'read' = human open or click (machine opens are a diagnostic, never read). Deposit value is USD-only (multi-currency, no FX); deposited_d0d1_cnt counts all currencies. Email rows are floored at vars.emailStartDate (default 2026-01-01) to drop the Braze shard-floor truncation transient (read>delivered); push/in_app keep the full startDate window. No raw PII.",
   bigquery: {
     partitionBy: "period_start",
     clusterBy: ["message_id", "channel", "period_grain"]
@@ -108,6 +108,10 @@ SELECT
   COUNTIF(deposited_usd_d0d1) AS deposited_usd_cnt,
   SUM(deposit_amount_d0d1_usd) AS deposit_amount_d0d1_usd
 FROM periods
+-- Email funnel floor: emails delivered before the Braze shard floor (brazeStartSuffix) but opened
+-- after it surface as read>delivered. Drop the Nov–Dec truncation transient for email only;
+-- push/in_app keep their full window. Tunable via vars.emailStartDate.
+WHERE NOT (channel = 'email' AND period_start < DATE('${dataform.projectConfig.vars.emailStartDate}'))
 GROUP BY
   message_id, channel, period_grain, period_start,
   cohort_first_trade_month, cohort_region, cohort_device_category, cohort_device_os,
