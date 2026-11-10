@@ -1,0 +1,68 @@
+config {
+  type: "table",
+  schema: "retention_model",
+  description: "Message classification dimension, one row per Braze message_id (campaign_id or canvas_id). Assigns type (marketing | journey | transactional | operational | test | unclassified), category (aligned with the Operational report taxonomy) and family (the series a send rolls up to). Rules and manual overrides live in includes/message_classification.js. Rules are ordered regexes over the normalised message name, first match wins; an override by message_id beats any rule. Drives the monthly report's campaign ranking: only type = 'marketing' is ranked, journeys get their own table, and the rest are excluded (probe 32, research draft 08). needs_review flags judgement-call rules and unclassified messages for the Retention team.",
+  bigquery: { clusterBy: ["type", "family"] },
+  assertions: {
+    uniqueKey: ["message_id"],
+    nonNull: ["message_id", "type", "category", "family", "classified_by"]
+  },
+  tags: ["int", "braze", "dim", "report"]
+}
+
+WITH msgs AS (
+  SELECT
+    message_id,
+    ANY_VALUE(message_type)                                       AS message_type,
+    -- canvases can be renamed; classify on the most recent name
+    ARRAY_AGG(message_name IGNORE NULLS ORDER BY sent_ts DESC LIMIT 1)[SAFE_OFFSET(0)] AS message_name,
+    STRING_AGG(DISTINCT channel, ',' ORDER BY channel)            AS channels,
+    MIN(sent_date)                                                AS first_sent_date,
+    MAX(sent_date)                                                AS last_sent_date,
+    COUNTIF(was_delivered)                                        AS delivered_cnt
+  FROM ${ref("int_message_delivery")}
+  GROUP BY message_id
+),
+
+normed AS (
+  SELECT *, ${message_classification.normName("message_name")} AS name_norm
+  FROM msgs
+),
+
+matched AS (
+  SELECT *, ${message_classification.ruleIdCase("name_norm")} AS rule_id
+  FROM normed
+),
+
+rules AS (
+  SELECT * FROM UNNEST(${message_classification.rulesArray()})
+),
+
+overrides AS (
+  SELECT * FROM UNNEST(${message_classification.overridesArray()})
+)
+
+SELECT
+  m.message_id,
+  m.message_type,
+  m.message_name,
+  m.name_norm,
+  m.channels,
+  COALESCE(o.type,     r.type,     'unclassified')   AS type,
+  COALESCE(o.category, r.category, 'Unclassified')   AS category,
+  COALESCE(o.family,   r.family,   '(unclassified)') AS family,
+  CASE
+    WHEN o.message_id IS NOT NULL THEN 'override'
+    WHEN r.rule_id   IS NOT NULL THEN 'rule'
+    ELSE 'none'
+  END                                                AS classified_by,
+  m.rule_id,
+  o.note                                             AS override_note,
+  -- surface for team review: judgement-call rules (unless overridden) and anything unmatched
+  (o.message_id IS NULL AND (r.rule_id IS NULL OR r.needs_review)) AS needs_review,
+  m.first_sent_date,
+  m.last_sent_date,
+  m.delivered_cnt
+FROM matched m
+LEFT JOIN rules r     ON r.rule_id = m.rule_id
+LEFT JOIN overrides o ON o.message_id = m.message_id

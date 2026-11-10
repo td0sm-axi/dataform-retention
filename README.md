@@ -13,10 +13,10 @@ workflow_settings.yaml          # Dataform 3.x config (project, EU, datasets, tu
 definitions/
   sources/declarations.js       # source declarations (probes 01-09,12)
   staging/      stg_*            # cleaned, typed, shard-pinned; no business logic (9 models)
-  intermediate/ int_* / dim_*    # conformed business entities + row-level lifecycle (7 models)
+  intermediate/ int_* / dim_*    # conformed business entities + row-level lifecycle (8 models; incl. dim_message_classification)
   marts/        agent_*          # allowlisted, PII-safe, counts-not-rates agent marts (5 models)
   assertions/                    # catalog<->mart parity + enum/range checks
-includes/                        # src helpers, locked lifecycle thresholds, generated catalog include
+includes/                        # src helpers, locked lifecycle thresholds, message classification rules, generated catalog include
 catalog/                         # metrics.yaml + dictionary.yaml — the single source of KPI truth
 scripts/                         # Braze dictionary harvest, catalog include gen, CI drift gate, desc mirror
 ```
