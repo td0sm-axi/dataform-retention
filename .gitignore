@@ -11,3 +11,6 @@
 .df-credentials.json
 node_modules/
 scripts/out/
+
+# Retention skills: per-month working data and generated reports (local only)
+retention-skills/output/

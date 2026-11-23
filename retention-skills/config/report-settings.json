@@ -1,0 +1,21 @@
+{
+  "_note": "Standing settings for retention-monthly-report, applied every month by tools/build-report.mjs. A month's inputs.json operational_display_map overrides individual entries. Labels mapped to the same name are merged (counts summed).",
+  "braze": {
+    "workspace_name": "ATP Prod",
+    "app_group_id": "601131294b91ad4c8dec0d08",
+    "access": "READ ONLY. Only get_workspaces, get_canvas_data_summary and get_campaign_dataseries are used; never call create_/edit_/update_/delete_/archive_/stop_/duplicate_/trigger_/send_ tools (owner instruction 2026-11-23)."
+  },
+  "operational_display_map": {
+    "platform": {
+      "ATP BRAZE": "V2",
+      "SENDGRID": "SendGrid",
+      "MT4/ATP BRAZE": "MT4 / ATP Braze",
+      "MT4 BRAZE": "MT4 Braze"
+    },
+    "category": {},
+    "requestor": {}
+  },
+  "_decisions": {
+    "ATP BRAZE -> V2": "confirmed by the report owner 2026-11-16 (the October report shows V2 39 = V2 20 + ATP BRAZE 19)"
+  }
+}

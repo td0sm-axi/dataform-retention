@@ -1,7 +1,10 @@
 # 08 — Automating the Retention Monthly Report
 
 - **Status:** draft (feasibility and design; nothing built yet)
-- **Backed by:** [[docs/investigation/probes/31-monthly-report-reconciliation-2026-09]]
+- **Backed by:** [[docs/investigation/probes/31-monthly-report-reconciliation-2026-09]],
+  [[docs/investigation/probes/34-monthly-sql-set-email-push-onezero]]
+- **Built so far (2026-11-10):** `sql/reports/monthly/{email,push,onezero_autochartist}_monthly.sql`
+  (probe 34). Still to build: `campaign_scorecard_monthly.sql`, `attrition_monthly.sql`.
 - **Reference artefact:** `retention-monthly-report-2026-09.html` (hand-built, FY27 Q1)
 
 ## Question
@@ -12,7 +15,7 @@ come from queries and only the narrative and priorities are written by a person 
 
 | Section | Source | Automatable | Evidence / gap |
 |---|---|---|---|
-| Email | Currents `email_*` | **Yes** | ≈0.5% off the Braze dashboard (timezone). Unsubscribes are 41% low, so the event set needs follow-up |
+| Email | Currents `email_*` | **Yes** | ≈0.5% off the Braze dashboard. Probe 34: **not** the timezone (London days give the same numbers). Unsubscribes are 41% low, so the event set needs follow-up |
 | Push | Currents `push_notification_*` | **Partly** | Direct opens and sends are ~10% low. **Influenced opens are not in Currents**, so the agreed choice is to drop them (Currents baseline) |
 | OneZero × Autochartist | Currents `email_*` + `campaign_conversion_*` | **Yes** | Conversions match within 0–2 events. Revenue is not in Currents, so drop it or replace it with deposits from our model |
 | Attrition | Excel (manual) | **Blocked** | Needs the AC/NTC/RA/AT definitions. AC ≈ 54K ≠ traded users (37K). Formula: `(AT − RA) / AC(n-1)` |
@@ -119,5 +122,7 @@ flowchart TD
 - Attrition definition (who owns the Excel; is it account-level, funded, a trailing window?).
 - Monday board for operational requests (board ID, and whether there is an API token or an export).
 - Unsubscribe gap: test `subscription_*_state_change` events.
-- Push 10% send gap: check workspace/app scope against the Braze dashboard.
+- Push send gap (probe 35): Braze Snowflake share is 8.9% above Currents on sends and 79% above on bounces,
+  concentrated in Android. Needs the share query grouped by `APP_ID`. Then either add the missing app/workspace
+  to Currents, or use the Snowflake share as the push source (it also holds influenced opens).
 - OneZero revenue: drop it, or replace it with USD deposits from converters in our model.

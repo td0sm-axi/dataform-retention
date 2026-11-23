@@ -1,0 +1,31 @@
+{
+  "_note": "Manual inputs for retention-monthly-report. Copy to retention-skills/output/<YYYY-MM>/inputs.json. null = not supplied (shown as '—'); never guess a value.",
+  "report": {
+    "team_lead": "Ioannis Foteinakis",
+    "contributors": "Viktoria Dery",
+    "fiscal_quarter": null,
+    "submission_date": null
+  },
+  "onezero": {
+    "revenue_usd": null,
+    "revenue_usd_previous": null
+  },
+  "attrition": {
+    "target_pct": 14,
+    "current":  { "label": "Nov-26", "ac_prev": null, "ntc": null, "ra": null, "at": null, "ac": null, "attrition_pct_official": null },
+    "previous": { "label": "Oct-26", "ac_prev": 54779, "ntc": 7944, "ra": 5632, "at": 14259, "ac": 54096, "attrition_pct_official": 15.75 }
+  },
+  "priorities": [],
+  "initiatives": [],
+  "context_notes": [],
+  "operational_display_map": { "platform": {}, "category": {}, "requestor": {} },
+  "_fields": {
+    "report.fiscal_quarter": "null = derived (July–June FY, e.g. Oct 2026 = FY27 Q2)",
+    "report.submission_date": "null = today, dd/mm/yyyy",
+    "onezero.revenue_usd": "Braze campaign revenue for OneZero_Autochartist* in the month (not in BigQuery)",
+    "attrition.*": "official figures; AC must equal AC(n-1)+NTC+RA-AT; official % should equal (AT-RA)/AC(n-1)",
+    "priorities": "next month's priorities, first one gets the red accent: [{ \"title\": \"...\", \"description\": \"...\" }]",
+    "initiatives": "optional extra sections: [{ \"name\": \"...\", \"kpis\": [{ \"key\": \"...\", \"value\": 0 }], \"note\": \"...\" }]",
+    "operational_display_map": "this month only: overrides entries of the standing map in config/report-settings.json (e.g. ATP BRAZE -> V2). Labels mapped to the same name are merged"
+  }
+}
